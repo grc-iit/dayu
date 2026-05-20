@@ -873,7 +873,7 @@ tkr_helper_t * tkr_helper_init( char* file_path, Track_level tkr_level, char* tk
         return NULL;
     }
 
-    new_helper->tkr_line_format = strdup(tkr_line_format);
+    new_helper->tkr_line_format = tkr_line_format ? strdup(tkr_line_format) : NULL;  /* SRC-FIX: NULL-safe */
     new_helper->tkr_level = tkr_level;
     new_helper->pid = getpid();
     // new_helper->tid = pthread_self();
@@ -3083,7 +3083,7 @@ void dataset_info_update(char * func_name, hid_t mem_type_id, hid_t mem_space_id
         // dset_info->layout = layout ? strdup(layout) : NULL;
         // dset_info->layout = (char*) malloc(sizeof(char) * (strlen(layout) + 1));
         // strcpy(dset_info->layout, layout);
-        dset_info->layout = strdup(layout);
+        dset_info->layout = layout ? strdup(layout) : NULL;   /* SRC-FIX: layout may be NULL */
     }
 
     // if contiguous and not vlen
@@ -3646,7 +3646,7 @@ dset_track_t *create_dset_track_info(dataset_tkr_info_t* dset_info) {
         track_entry->token_num = token_to_num(dset_info->obj_info.token);
         track_entry->dt_class = dset_info->dt_class;
         track_entry->ds_class = dset_info->ds_class;
-        track_entry->layout = strdup(dset_info->layout);
+        track_entry->layout = dset_info->layout ? strdup(dset_info->layout) : NULL;  /* SRC-FIX: NULL-safe (crashed at 48-file scale via h5py H5VL_dataset_close) */
         track_entry->dimension_cnt = dset_info->dimension_cnt;
 
         track_entry->dimensions = (hsize_t *)malloc(sizeof(hsize_t) * dset_info->dimension_cnt);
@@ -3666,7 +3666,7 @@ dset_track_t *create_dset_track_info(dataset_tkr_info_t* dset_info) {
         track_entry->sorder_ids_end = NULL;
 
         myll_add(&(track_entry->sorder_ids), &(track_entry->sorder_ids_end), dset_info->sorder_id);
-        track_entry->dset_select_type = strdup(dset_info->dset_select_type);
+        track_entry->dset_select_type = dset_info->dset_select_type ? strdup(dset_info->dset_select_type) : NULL;  /* SRC-FIX: NULL-safe */
         track_entry->dset_select_npoints = dset_info->dset_select_npoints;
 
         // TODO: improve add task name
@@ -4202,7 +4202,7 @@ void dset_shm_write(const char *dset_name) { // TODO: modify to append to the en
     printf("TRACKER VOL INT: dset_shm_write()\n");
 #endif
 
-    char * cp_dset_name = strdup(dset_name);
+    char * cp_dset_name = strdup(dset_name ? dset_name : "");  /* SRC-FIX: dset_name may be NULL */
 
     // remove leading / if in dset_name
     if (cp_dset_name[0] == '/') {
