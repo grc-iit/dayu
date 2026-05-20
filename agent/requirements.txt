@@ -1,0 +1,5 @@
+# Python deps for the DaYu agent analysis layer (analysis/{vol_only,vfd_only,vol_vfd_combined}.py
+# and flow_analysis utils). Needed to render the VOL/VFD Sankey/flow graphs.
+plotly
+networkx
+pandas

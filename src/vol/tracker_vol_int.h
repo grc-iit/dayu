@@ -6,6 +6,9 @@
 #include <sys/stat.h>
 #include <sys/file.h> // Include for file locks
 #include <errno.h>
+#include <signal.h>   /* SRC-FIX: finalize VOL stat file on SIGTERM/atexit (dask kills workers) */
+#include <unistd.h>
+#include <fcntl.h>
 
 #include "hdf5.h"
 #include "tracker_vol.h"
@@ -822,6 +825,39 @@ static hsize_t dataset_get_vlen_buf_size(void *under_dset, hid_t under_vol_id, h
 
 /* Local routine implementation */
 
+/* SRC-FIX (2026-05-20): the legacy sync JSON-array writer only closes the array
+ * ("}]") in tkr_helper_teardown(). Under dask-MPI, workers are killed at teardown
+ * before HDF5's atexit runs tkr_helper_teardown -> the stat file is left as an
+ * unterminated array (invalid JSON). Register a finalize via atexit() AND a
+ * SIGTERM/SIGINT handler so the array is always closed. Idempotent + async-mode
+ * aware. open/lseek/write are async-signal-safe. */
+static char* g_tkr_vol_stat_path = NULL;
+static volatile sig_atomic_t g_tkr_vol_finalized = 0;
+
+static void tkr_vol_finalize_stat_file(void) {
+    if (g_tkr_vol_finalized) return;
+    g_tkr_vol_finalized = 1;
+    if (tracker_async_c_vol_enabled()) return;   /* JSONL already valid as written */
+    if (!g_tkr_vol_stat_path) return;
+    int fd = open(g_tkr_vol_stat_path, O_WRONLY);
+    if (fd < 0) return;
+    off_t sz = lseek(fd, 0, SEEK_END);
+    if (sz <= 1) {
+        /* empty tracker (""/"["): no records -> emit a valid empty array "[]".
+         * (The legacy seek-(-3) fixup corrupts these short files.) */
+        ssize_t w = write(fd, (sz == 0) ? "[]" : "]", (sz == 0) ? 2 : 1); (void)w;
+    } else if (lseek(fd, -3, SEEK_END) >= 0) {
+        ssize_t w = write(fd, "}]", 2); (void)w;       /* close array: records end "},\n" */
+    }
+    close(fd);
+}
+
+static void tkr_vol_sig_finalize(int signo) {
+    tkr_vol_finalize_stat_file();
+    signal(signo, SIG_DFL);
+    raise(signo);
+}
+
 tkr_helper_t * tkr_helper_init( char* file_path, Track_level tkr_level, char* tkr_line_format)
 {
     unsigned long start = get_time_usec();
@@ -882,6 +918,17 @@ tkr_helper_t * tkr_helper_init( char* file_path, Track_level tkr_level, char* tk
         FILE * f = fopen(new_helper->tkr_file_path, "a");
         fprintf(f, "[");
         fclose(f);
+        // SRC-FIX: ensure the array gets closed even if teardown never runs.
+        if (g_tkr_vol_stat_path) free(g_tkr_vol_stat_path);
+        g_tkr_vol_stat_path = strdup(new_helper->tkr_file_path);
+        g_tkr_vol_finalized = 0;
+        static int tkr_vol_finalize_registered = 0;
+        if (!tkr_vol_finalize_registered) {
+            tkr_vol_finalize_registered = 1;
+            atexit(tkr_vol_finalize_stat_file);
+            signal(SIGTERM, tkr_vol_sig_finalize);
+            signal(SIGINT,  tkr_vol_sig_finalize);
+        }
     }
 
     TKR_INIT_TIME += (get_time_usec() - start);
@@ -2242,10 +2289,9 @@ void tkr_helper_teardown(tkr_helper_t* helper){
         tracker_async_c_vol_stop();
         // JSONL is complete as written; no fixup.
     } else {
-        FILE * f = fopen(helper->tkr_file_path, "r+");
-        fseek(f, -3, SEEK_END);
-        fwrite("}]", 2, 1, f);
-        fclose(f);
+        // SRC-FIX: unified finalize (also invoked via atexit/SIGTERM); idempotent.
+        if (!g_tkr_vol_stat_path) g_tkr_vol_stat_path = strdup(helper->tkr_file_path);
+        tkr_vol_finalize_stat_file();
     }
 
 #ifdef VOLTRK_PROV_DEBUG
