@@ -801,8 +801,18 @@ std::string GetDsetName() {
     char* curr_dset = (char*)mmap(0, SHM_SIZE, PROT_READ, MAP_SHARED, shm_fd, 0);
     close(shm_fd);
 
-    // Convert to C++ string
-    std::string dataset_name(curr_dset);
+    // SRC-FIX (2026-05-20): the mmap result was neither checked nor unmapped. On EVERY
+    // dataset read this leaked a SHM_SIZE mapping; after ~vm.max_map_count reads mmap
+    // returns MAP_FAILED ((void*)-1) and the old `std::string(curr_dset)` did
+    // strlen(MAP_FAILED) -> SIGSEGV (the cumulative crash at scale, addr 0xffffffffffffffe0).
+    // Check MAP_FAILED, bound the copy to SHM_SIZE (in case the shm isn't NUL-terminated),
+    // and munmap to stop the leak (which is what eventually made mmap fail).
+    if (curr_dset == MAP_FAILED) {
+        delete[] task_shm_name;
+        return "unknown";
+    }
+    std::string dataset_name(curr_dset, strnlen(curr_dset, SHM_SIZE));
+    munmap(curr_dset, SHM_SIZE);
 
     delete[] task_shm_name;
 
